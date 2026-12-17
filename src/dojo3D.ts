@@ -191,8 +191,11 @@ export class Dojo3DStage {
 
   private readonly skinTextures = new Map<FruitKind, THREE.CanvasTexture>();
   private readonly interiorTextures = new Map<FruitKind, THREE.CanvasTexture>();
-  private readonly sphereGeo = new THREE.SphereGeometry(1, 32, 24);
-  private readonly dropGeo = new THREE.SphereGeometry(0.065, 10, 8);
+  private readonly interiorMats = new Map<FruitKind, THREE.MeshStandardMaterial>();
+  private readonly dropMats = new Map<FruitKind, THREE.MeshBasicMaterial>();
+  private readonly sphereGeo = new THREE.SphereGeometry(1, 24, 18);
+  private readonly capUnitGeo = new THREE.CircleGeometry(1, 24);
+  private readonly dropGeo = new THREE.SphereGeometry(0.065, 8, 6);
 
   private readonly halves: SlicedHalf3D[] = [];
   private readonly drops: JuiceParticle3D[] = [];
@@ -209,10 +212,10 @@ export class Dojo3DStage {
     this.fxCtx = fxCanvas.getContext('2d')!;
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    // Cap pixel ratio at 1.5 & skip expensive shadow map passes so laptop iGPUs hold locked 60fps alongside MediaPipe!
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.enabled = false;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.18;
     // CRITICAL: enables real arbitrary-angle 3D planar slicing of every fruit!
@@ -235,9 +238,28 @@ export class Dojo3DStage {
     this.buildDojoLighting();
     this.buildDojoArchitecture();
     this.buildFruitTextures();
+    this.warmupClippedShaders();
     this.resize();
 
     window.addEventListener('resize', this.resize);
+  }
+
+  /**
+   * Pre-compile Three.js clipping-plane shaders once at startup so the first fruit slice never stalls the GPU!
+   */
+  private warmupClippedShaders(): void {
+    const dummyPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const mat = new THREE.MeshStandardMaterial({
+      map: this.skinTextures.get('watermelon') ?? null,
+      clippingPlanes: [dummyPlane],
+      side: THREE.DoubleSide,
+    });
+    const m = new THREE.Mesh(this.sphereGeo, mat);
+    m.position.set(0, -100, -5);
+    this.scene.add(m);
+    this.renderer.compile(this.scene, this.camera);
+    this.scene.remove(m);
+    mat.dispose();
   }
 
   public resize = (): void => {
@@ -549,7 +571,6 @@ export class Dojo3DStage {
 
     for (const d of this.drops) {
       this.scene.remove(d.mesh);
-      (d.mesh.material as THREE.Material).dispose();
     }
     this.drops.length = 0;
     this.flashes.length = 0;
@@ -606,7 +627,7 @@ export class Dojo3DStage {
     const py = ay + t * vy;
     const dist = Math.hypot(px - proj.x, py - proj.y);
 
-    if (dist > proj.radiusPx * 1.12) return null;
+    if (dist > proj.radiusPx * 1.32) return null;
 
     const len = Math.sqrt(lenSq);
     const ux = vx / len;
@@ -658,7 +679,7 @@ export class Dojo3DStage {
     if (f.kind === 'bomb') {
       this.bombFlash = 0.95;
       this.shake = 0.45;
-      this.spawnJuiceBurst3D(f.mesh.position, 0xff5500, 0xfde047, 45, 5.5);
+      this.spawnJuiceBurst3D(f.mesh.position, 'bomb', 28, 5.5);
       return;
     }
 
@@ -708,17 +729,12 @@ export class Dojo3DStage {
       });
       halfGroup.add(clonedFruit);
 
-      // Solid juicy 3D cross-section flesh cap sitting FLUSH right on the cut plane!
-      const capGeo = new THREE.CircleGeometry(capRadius, 32);
-      const capMat = new THREE.MeshStandardMaterial({
-        map: this.interiorTextures.get(f.kind) ?? null,
-        roughness: 0.24,
-        metalness: 0.05,
-        side: THREE.DoubleSide,
-      });
-      ownedMats.push(capMat);
-
-      const capMesh = new THREE.Mesh(capGeo, capMat);
+      // Reuse pre-allocated unit CircleGeometry & shared interior material (zero per-slice allocations!)
+      const capMesh = new THREE.Mesh(
+        this.capUnitGeo,
+        this.interiorMats.get(f.kind)!
+      );
+      capMesh.scale.setScalar(capRadius);
       // Sit right on the plane `normalLocal · p = dLocal`
       capMesh.position.copy(normalLocal).multiplyScalar(dLocal);
       // Orient cap's normal outward from the cut face
@@ -762,35 +778,23 @@ export class Dojo3DStage {
       });
     }
 
-    // 3D glossy juice droplet burst!
-    this.spawnJuiceBurst3D(
-      f.mesh.position,
-      spec.juiceColor,
-      new THREE.Color(spec.fleshHex).getHex(),
-      28,
-      3.8
-    );
+    // 3D glossy juice droplet burst (uses shared material — zero shader compile overhead!)
+    this.spawnJuiceBurst3D(f.mesh.position, f.kind, 18, 3.8);
 
     this.shake = Math.max(this.shake, hit.centerDistRatio < 0.22 ? 0.16 : 0.09);
   }
 
   private spawnJuiceBurst3D(
     origin: THREE.Vector3,
-    colA: number,
-    colB: number,
+    kind: FruitKind,
     count: number,
     power: number
   ): void {
+    const sharedMat = this.dropMats.get(kind)!;
     for (let i = 0; i < count; i++) {
-      const mat = new THREE.MeshStandardMaterial({
-        color: i % 4 === 0 ? colB : colA,
-        emissive: colA,
-        emissiveIntensity: 0.25,
-        roughness: 0.15,
-      });
-      const mesh = new THREE.Mesh(this.dropGeo, mat);
+      const mesh = new THREE.Mesh(this.dropGeo, sharedMat);
       mesh.position.copy(origin);
-      const sc = 0.55 + Math.random() * 1.25;
+      const sc = 0.6 + Math.random() * 1.25;
       mesh.scale.setScalar(sc);
 
       const theta = Math.random() * Math.PI * 2;
@@ -807,7 +811,7 @@ export class Dojo3DStage {
         mesh,
         vel,
         life: 0,
-        maxLife: 0.7 + Math.random() * 0.45,
+        maxLife: 0.65 + Math.random() * 0.35,
       });
     }
   }
@@ -864,7 +868,6 @@ export class Dojo3DStage {
       d.life += dt;
       if (d.life >= d.maxLife) {
         this.scene.remove(d.mesh);
-        (d.mesh.material as THREE.Material).dispose();
         this.drops.splice(i, 1);
         continue;
       }
@@ -1039,7 +1042,21 @@ export class Dojo3DStage {
   private buildFruitTextures(): void {
     for (const kind of Object.keys(FRUIT_SPECS) as FruitKind[]) {
       this.skinTextures.set(kind, this.makeSkinTexture(kind));
-      this.interiorTextures.set(kind, this.makeInteriorTexture(kind));
+      const intTex = this.makeInteriorTexture(kind);
+      this.interiorTextures.set(kind, intTex);
+      this.interiorMats.set(
+        kind,
+        new THREE.MeshStandardMaterial({
+          map: intTex,
+          roughness: 0.24,
+          metalness: 0.05,
+          side: THREE.DoubleSide,
+        })
+      );
+      this.dropMats.set(
+        kind,
+        new THREE.MeshBasicMaterial({ color: FRUIT_SPECS[kind].juiceColor })
+      );
     }
   }
 
