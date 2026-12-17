@@ -1,10 +1,11 @@
+import * as THREE from 'three';
 import { ChopTracker } from './chopTracker';
 import {
-  DojoStageRenderer,
+  Dojo3DStage,
   FRUIT_SPECS,
-  type FlyingFruit,
+  type FlyingFruit3D,
   PLAYABLE_FRUITS,
-} from './dojoStage';
+} from './dojo3D';
 import { DojoSoundFx } from './soundFx';
 import { type GameMode } from './types';
 
@@ -22,8 +23,9 @@ const HAND_EDGES: Array<[number, number]> = [
 ];
 
 class ChopFruityApp {
-  private readonly canvas = document.getElementById('dojo-canvas') as HTMLCanvasElement;
-  private readonly stage: DojoStageRenderer;
+  private readonly stageContainer = document.getElementById('stage-container')!;
+  private readonly fxCanvas = document.getElementById('fx-canvas') as HTMLCanvasElement;
+  private readonly stage: Dojo3DStage;
   private readonly tracker = new ChopTracker();
   private readonly sfx = new DojoSoundFx();
 
@@ -65,20 +67,21 @@ class ChopFruityApp {
   private maxCombo = 0;
   private lives = 3;
   private zenTimeLeft = 60;
-  private waveTimer = 0.8;
+  private waveTimer = 0.7;
   private elapsedPlay = 0;
   private nextUid = 1;
+  private bobTime = 0;
 
-  // Per-sweep combo tracking (multiple fruits sliced within 260ms!)
+  // Per-sweep combo tracking (multiple fruits sliced within 300ms!)
   private comboCount = 0;
   private comboWindow = 0;
   private comboAnchor = { x: 0, y: 0 };
 
-  private fruits: FlyingFruit[] = [];
+  private fruits: FlyingFruit3D[] = [];
   private lastFrameMs = performance.now();
 
   constructor() {
-    this.stage = new DojoStageRenderer(this.canvas);
+    this.stage = new Dojo3DStage(this.stageContainer, this.fxCanvas);
     this.bestScore = Number(localStorage.getItem(BEST_SCORE_KEY) || '0') || 0;
     this.hudBest.textContent = String(this.bestScore);
 
@@ -109,13 +112,13 @@ class ChopFruityApp {
       this.startMatch('zen');
     });
 
-    // Mouse / Touch swiping directly on canvas
+    // Mouse / Touch swiping directly on 3D stage
     const toNorm = (e: PointerEvent) => ({
       x: e.clientX / Math.max(1, window.innerWidth),
       y: e.clientY / Math.max(1, window.innerHeight),
     });
 
-    this.canvas.addEventListener('pointerdown', (e) => {
+    this.stageContainer.addEventListener('pointerdown', (e) => {
       const p = toNorm(e);
       this.tracker.onPointerDown(p.x, p.y);
     });
@@ -153,79 +156,75 @@ class ChopFruityApp {
     }
   }
 
+  private clearActiveFruits(): void {
+    for (const f of this.fruits) {
+      this.stage.removeFruitFromScene(f);
+    }
+    this.fruits = [];
+  }
+
   private spawnMenuFruits(): void {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    const y = Math.max(360, h * 0.68);
+    this.clearActiveFruits();
+
+    const makeMenuFruit = (
+      kind: 'watermelon' | 'pineapple' | 'orange',
+      x: number,
+      y: number,
+      action: 'classic' | 'zen' | 'rematch' | 'menu',
+      label: string
+    ): FlyingFruit3D => {
+      const mesh = this.stage.createFruitMesh(kind);
+      mesh.position.set(x, y, 0.7);
+      const fruit: FlyingFruit3D = {
+        uid: this.nextUid++,
+        kind,
+        mesh,
+        vel: new THREE.Vector3(),
+        rotVel: new THREE.Vector3(0.4, action === 'zen' || action === 'menu' ? -1.1 : 1.1, 0.25),
+        sliced: false,
+        menuAction: action,
+        menuLabel: label,
+        baseY: y,
+      };
+      this.stage.addFruitToScene(fruit);
+      return fruit;
+    };
+
     this.fruits = [
-      {
-        uid: this.nextUid++,
-        kind: 'watermelon',
-        x: w * 0.34,
-        y,
-        vx: 0,
-        vy: 0,
-        depth: 1.05,
-        vDepth: 0,
-        rot: 0,
-        vRot: 0.75,
-        sliced: false,
-        menuAction: 'classic',
-        menuLabel: 'CHOP FOR CLASSIC 🍉',
-      },
-      {
-        uid: this.nextUid++,
-        kind: 'pineapple',
-        x: w * 0.66,
-        y,
-        vx: 0,
-        vy: 0,
-        depth: 1.05,
-        vDepth: 0,
-        rot: 0,
-        vRot: -0.75,
-        sliced: false,
-        menuAction: 'zen',
-        menuLabel: 'CHOP FOR ZEN 60s 🍍',
-      },
+      makeMenuFruit('watermelon', -1.25, 0.55, 'classic', 'CHOP FOR CLASSIC 🍉'),
+      makeMenuFruit('pineapple', 1.25, 0.55, 'zen', 'CHOP FOR ZEN 60s 🍍'),
     ];
   }
 
   private spawnGameOverFruits(): void {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    const y = Math.max(380, h * 0.72);
+    this.clearActiveFruits();
+    const makeMenuFruit = (
+      kind: 'watermelon' | 'orange',
+      x: number,
+      y: number,
+      action: 'rematch' | 'menu',
+      label: string
+    ): FlyingFruit3D => {
+      const mesh = this.stage.createFruitMesh(kind);
+      mesh.position.set(x, y, 0.7);
+      const fruit: FlyingFruit3D = {
+        uid: this.nextUid++,
+        kind,
+        mesh,
+        vel: new THREE.Vector3(),
+        rotVel: new THREE.Vector3(0.45, action === 'menu' ? -1.15 : 1.15, 0.2),
+        sliced: false,
+        menuAction: action,
+        menuLabel: label,
+        baseY: y,
+      };
+      this.stage.addFruitToScene(fruit);
+      return fruit;
+    };
+
     this.fruits = [
-      {
-        uid: this.nextUid++,
-        kind: 'watermelon',
-        x: w * 0.36,
-        y,
-        vx: 0,
-        vy: 0,
-        depth: 1.02,
-        vDepth: 0,
-        rot: 0,
-        vRot: 0.85,
-        sliced: false,
-        menuAction: 'rematch',
-        menuLabel: 'CHOP FOR REMATCH! 🍉',
-      },
-      {
-        uid: this.nextUid++,
-        kind: 'orange',
-        x: w * 0.64,
-        y,
-        vx: 0,
-        vy: 0,
-        depth: 0.98,
-        vDepth: 0,
-        rot: 0,
-        vRot: -0.85,
-        sliced: false,
-        menuAction: 'menu',
-        menuLabel: 'CHOP FOR MENU 🍊',
-      },
+      makeMenuFruit('watermelon', -1.2, 0.45, 'rematch', 'CHOP FOR REMATCH! 🍉'),
+      makeMenuFruit('orange', 1.2, 0.45, 'menu', 'CHOP FOR MENU 🍊'),
     ];
   }
 
@@ -250,10 +249,10 @@ class ChopFruityApp {
     this.lives = 3;
     this.zenTimeLeft = 60;
     this.elapsedPlay = 0;
-    this.waveTimer = 0.65;
+    this.waveTimer = 0.55;
     this.comboCount = 0;
     this.comboWindow = 0;
-    this.fruits = [];
+    this.clearActiveFruits();
 
     this.titleBanner.classList.add('hidden');
     this.gameoverBanner.classList.add('hidden');
@@ -275,7 +274,7 @@ class ChopFruityApp {
     this.hudComboPill.classList.add('hidden');
 
     this.goRibbon.textContent =
-      reason === 'bomb' ? '💣 KABOOM! SLICED A BOMB!' : reason === 'time' ? '⏱️ TIME UP!' : '🍉 3 FRUITS DROPPED!';
+      reason === 'bomb' ? '💣 KABOOM! SLICED A BOMB!' : reason === 'time' ? '⏱️ TIME UP!' : '🍉 3 FRUITS MISSED!';
     this.goRibbon.classList.toggle('danger', reason !== 'time');
     this.goTitle.textContent = reason === 'bomb' ? 'WATCH THE BOMBS!' : 'FRUIT SALAD MASTER!';
     this.goScore.textContent = String(this.score);
@@ -287,51 +286,65 @@ class ChopFruityApp {
     this.spawnGameOverFruits();
   }
 
+  /**
+   * Launch 3D fruits from deep inside the dojo (z = -14) flying slowly TOWARD YOU into the prime chop zone!
+   */
   private spawnFruitWave(): void {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    const difficultyFactor = Math.min(1, this.elapsedPlay / 55);
+    const diff = Math.min(1, this.elapsedPlay / 55);
     const count =
       this.mode === 'zen'
-        ? 2 + Math.floor(Math.random() * 3)
-        : 1 + Math.floor(Math.random() * (2 + difficultyFactor * 2.2));
+        ? 2 + Math.floor(Math.random() * 2)
+        : 1 + Math.floor(Math.random() * (2 + diff * 2.1));
 
     for (let i = 0; i < count; i++) {
       const isBomb =
         this.mode === 'classic' &&
-        this.elapsedPlay > 4 &&
-        Math.random() < 0.14 + difficultyFactor * 0.1;
+        this.elapsedPlay > 4.5 &&
+        Math.random() < 0.14 + diff * 0.1;
 
       const kind = isBomb
         ? 'bomb'
         : PLAYABLE_FRUITS[Math.floor(Math.random() * PLAYABLE_FRUITS.length)];
 
-      // Launch gently from lower mid-screen, arcing slowly UP & TOWARD the player (depth 0.48 -> 1.12)!
-      const startX = w * (0.18 + Math.random() * 0.64);
-      const startY = h + 55 + i * 32;
-      const aimX = w * (0.24 + Math.random() * 0.52);
+      const mesh = this.stage.createFruitMesh(kind);
 
-      // Slow, satisfying floaty gravity (310 px/s^2) so you can wind up clean karate chops!
-      const peakY = h * (0.18 + Math.random() * 0.28);
-      const riseDist = Math.max(220, startY - peakY);
-      const gravity = 310;
-      const vy = -Math.sqrt(2 * gravity * riseDist);
-      const flightTime = (2 * Math.abs(vy)) / gravity;
-      const vx = ((aimX - startX) / Math.max(1.2, flightTime)) * 1.1;
+      // Start deep down the 3D dojo hall and glide slowly toward the camera!
+      const startZ = -13.5 - i * 1.4 - Math.random() * 1.5;
+      const startX = (Math.random() - 0.5) * 6.4;
+      const startY = -0.3 + Math.random() * 0.7;
 
-      this.fruits.push({
+      // Target sweet-spot right in front of the player at z = +0.5!
+      const targetZ = 0.5;
+      const targetX = (Math.random() - 0.5) * 3.8;
+      const targetY = 0.8 + Math.random() * 1.65;
+
+      // Slow, dramatic 3D flight time (3.0s to 3.7s to fly from back of dojo to you!)
+      const flightSec = Math.max(2.35, 3.35 - diff * 0.65) + Math.random() * 0.45;
+      const gravity = 2.05; // Gentle low-gravity floaty arc so fruits hover nicely as they near you!
+
+      const vz = (targetZ - startZ) / flightSec;
+      const vx = (targetX - startX) / flightSec;
+      // Solve y(T) = startY + vy*T - 0.5*g*T^2 = targetY
+      const vy = (targetY - startY + 0.5 * gravity * flightSec * flightSec) / flightSec;
+
+      mesh.position.set(startX, startY, startZ);
+      mesh.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+
+      const fruit: FlyingFruit3D = {
         uid: this.nextUid++,
         kind,
-        x: startX,
-        y: startY,
-        vx,
-        vy,
-        depth: 0.52,
-        vDepth: 0.34 + Math.random() * 0.12, // Flies smoothly closer toward you!
-        rot: Math.random() * Math.PI * 2,
-        vRot: (Math.random() - 0.5) * 2.6,
+        mesh,
+        vel: new THREE.Vector3(vx, vy, vz),
+        rotVel: new THREE.Vector3(
+          (Math.random() - 0.5) * 2.8,
+          (Math.random() - 0.5) * 3.0,
+          (Math.random() - 0.5) * 2.4
+        ),
         sliced: false,
-      });
+      };
+
+      this.stage.addFruitToScene(fruit);
+      this.fruits.push(fruit);
     }
   }
 
@@ -384,6 +397,7 @@ class ChopFruityApp {
     try {
       const dt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
       this.lastFrameMs = nowMs;
+      this.bobTime += dt;
 
       const w = window.innerWidth;
       const h = window.innerHeight;
@@ -396,7 +410,7 @@ class ChopFruityApp {
         if (maxSpd > 0.95) this.sfx.playWhoosh(maxSpd);
       }
 
-      // Check chop collisions against all active fruits (including Chop-To-Play menu fruits!)
+      // Check 3D chop collisions against all approaching fruits (and 3D chop-to-play menu fruits!)
       for (const seg of tState.slicesThisFrame) {
         for (const f of this.fruits) {
           if (f.sliced) continue;
@@ -404,9 +418,8 @@ class ChopFruityApp {
           if (!hit) continue;
 
           f.sliced = true;
-          this.stage.sliceFruitVisual(hit, seg);
+          this.stage.sliceFruit3D(hit, seg);
 
-          // Menu chop-to-play trigger!
           if (f.menuAction) {
             this.sfx.playSlice(true);
             const action = f.menuAction;
@@ -415,36 +428,33 @@ class ChopFruityApp {
               else if (action === 'zen') this.startMatch('zen');
               else if (action === 'rematch') this.startMatch(this.mode);
               else this.enterMenu();
-            }, 340);
+            }, 380);
             continue;
           }
 
-          // Bomb hit in Classic mode!
           if (f.kind === 'bomb') {
             this.sfx.playBombBoom();
-            this.stage.spawnLabel(hit.hitX, hit.hitY, 'BOOM!! 💣', '#ff3b30', 1.5);
+            this.stage.spawnLabel(hit.screenX, hit.screenY, 'BOOM!! 💣', '#ff3b30', 1.5);
             this.triggerGameOver('bomb');
             break;
           }
 
-          // Juicy Fruit Score + Exact-Center Perfect Split Bonus!
           const spec = FRUIT_SPECS[f.kind];
-          const isPerfectSplit = hit.centerDistRatio < 0.22;
+          const isPerfectSplit = hit.centerDistRatio < 0.24;
           const pts = spec.points + (isPerfectSplit ? 10 : 0);
           this.score += pts;
           this.slicedCount += 1;
 
-          // Combo sweep accumulator
           this.comboCount += 1;
-          this.comboWindow = 0.28;
-          this.comboAnchor = { x: hit.hitX, y: hit.hitY };
+          this.comboWindow = 0.3;
+          this.comboAnchor = { x: hit.screenX, y: hit.screenY };
 
           this.sfx.playSlice(isPerfectSplit);
           this.stage.spawnLabel(
-            hit.hitX,
-            hit.hitY - 12,
+            hit.screenX,
+            hit.screenY - 12,
             isPerfectSplit ? `PERFECT SPLIT! +${pts}` : `+${pts}`,
-            isPerfectSplit ? '#fde047' : spec.fleshColor,
+            isPerfectSplit ? '#fde047' : spec.fleshHex,
             isPerfectSplit ? 1.12 : 0.92
           );
 
@@ -456,7 +466,7 @@ class ChopFruityApp {
         }
       }
 
-      // Resolve multi-fruit chop combos!
+      // Multi-fruit chop combos
       if (this.comboWindow > 0) {
         this.comboWindow -= dt;
         if (this.comboWindow <= 0) {
@@ -484,28 +494,28 @@ class ChopFruityApp {
         }
       }
 
-      // Update fruit physics
-      this.updateFruits(dt, w, h);
-
-      // Render Dojo & Hand PiP
+      this.updateFruits3D(dt);
       this.stage.render(dt, this.fruits, tState.blades);
       this.drawHandPiP();
     } catch (err) {
-      console.error('ChopFruity frame recovered:', err);
+      console.error('ChopFruity 3D frame recovered:', err);
     }
   };
 
-  private updateFruits(dt: number, w: number, h: number): void {
+  private updateFruits3D(dt: number): void {
     if (this.phase === 'menu' || this.phase === 'gameover') {
-      // Gentle bobbing & spinning for chop-to-play menu fruits
       for (const f of this.fruits) {
         if (f.sliced) continue;
-        f.rot += f.vRot * dt;
+        f.mesh.rotation.x += f.rotVel.x * dt;
+        f.mesh.rotation.y += f.rotVel.y * dt;
+        f.mesh.rotation.z += f.rotVel.z * dt;
+        if (f.baseY !== undefined) {
+          f.mesh.position.y = f.baseY + Math.sin(this.bobTime * 2.2 + f.uid) * 0.1;
+        }
       }
       return;
     }
 
-    // Active Gameplay
     this.elapsedPlay += dt;
 
     if (this.mode === 'zen') {
@@ -521,11 +531,11 @@ class ChopFruityApp {
     this.waveTimer -= dt;
     if (this.waveTimer <= 0) {
       this.spawnFruitWave();
-      const pace = Math.max(1.15, 2.35 - this.elapsedPlay * 0.018);
-      this.waveTimer = this.mode === 'zen' ? Math.max(0.95, pace * 0.8) : pace;
+      const pace = Math.max(1.25, 2.5 - this.elapsedPlay * 0.018);
+      this.waveTimer = this.mode === 'zen' ? Math.max(1.0, pace * 0.8) : pace;
     }
 
-    const gravity = 310;
+    const gravity = 2.05;
     for (let i = this.fruits.length - 1; i >= 0; i--) {
       const f = this.fruits[i];
       if (f.sliced) {
@@ -533,25 +543,25 @@ class ChopFruityApp {
         continue;
       }
 
-      f.vy += gravity * dt;
-      f.x += f.vx * dt;
-      f.y += f.vy * dt;
-      f.rot += f.vRot * dt;
-      // Gently scale closer toward you until reaching big prime chopping size (~1.12x)
-      f.depth = Math.min(1.14, f.depth + f.vDepth * dt);
+      f.vel.y -= gravity * dt;
+      f.mesh.position.addScaledVector(f.vel, dt);
+      f.mesh.rotation.x += f.rotVel.x * dt;
+      f.mesh.rotation.y += f.rotVel.y * dt;
+      f.mesh.rotation.z += f.rotVel.z * dt;
 
-      // Keep fruits nicely inside horizontal walls with a soft bounce
-      const margin = 65;
-      if (f.x < margin && f.vx < 0) f.vx *= -0.7;
-      if (f.x > w - margin && f.vx > 0) f.vx *= -0.7;
-
-      // Dropped off bottom of screen
-      if (f.y > h + 130 && f.vy > 0) {
+      // Fruit flew right past you (z > 4.6) or fell below the floor (y < -2.2) without being chopped!
+      if (f.mesh.position.z > 4.6 || f.mesh.position.y < -2.2) {
+        const proj = this.stage.projectFruit(f);
+        this.stage.removeFruitFromScene(f);
         this.fruits.splice(i, 1);
+
         if (this.mode === 'classic' && f.kind !== 'bomb') {
           this.lives -= 1;
           this.sfx.playMiss();
-          this.stage.spawnLabel(Math.max(80, Math.min(w - 80, f.x)), h - 70, 'MISSED! ✖️', '#ef4444', 1.0);
+          const lx = proj.visible
+            ? Math.max(90, Math.min(window.innerWidth - 90, proj.x))
+            : window.innerWidth * 0.5;
+          this.stage.spawnLabel(lx, window.innerHeight - 85, 'MISSED! ✖️', '#ef4444', 1.0);
           this.updateHud();
           if (this.lives <= 0) {
             this.triggerGameOver('lives');

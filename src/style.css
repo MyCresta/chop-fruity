@@ -29,11 +29,18 @@ body,
   touch-action: none;
 }
 
-#dojo-canvas {
+#stage-container {
   position: fixed;
   inset: 0;
   z-index: 1;
   cursor: crosshair;
+}
+
+#fx-canvas {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
 }
 
 .hidden {
