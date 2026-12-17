@@ -1,6 +1,6 @@
 import {
   FilesetResolver,
-  HandLandmarker,
+  PoseLandmarker,
   type NormalizedLandmark,
 } from '@mediapipe/tasks-vision';
 import {
@@ -11,8 +11,23 @@ import {
   type TrailPoint,
 } from './types';
 
+// MediaPipe Pose landmark indices for ultra-reliable blur-proof dual-arm/hand blade tracking
+const LM = {
+  LEFT_SHOULDER: 11,
+  RIGHT_SHOULDER: 12,
+  LEFT_ELBOW: 13,
+  RIGHT_ELBOW: 14,
+  LEFT_WRIST: 15,
+  RIGHT_WRIST: 16,
+  LEFT_PINKY: 17,
+  RIGHT_PINKY: 18,
+  LEFT_INDEX: 19,
+  RIGHT_INDEX: 20,
+} as const;
+
 interface BladeSlot {
   active: boolean;
+  lastSeenMs: number;
   handedness: 'Left' | 'Right';
   x: number;
   y: number;
@@ -24,11 +39,12 @@ interface BladeSlot {
   trail: TrailPoint[];
 }
 
-const CHOP_SPEED_MIN = 0.52; // Screen units per sec to register a crisp chop
-const TRAIL_LIFETIME_SEC = 0.24;
+const CHOP_SPEED_MIN = 0.44; // Screen units per sec for crisp chop detection
+const TRAIL_LIFETIME_SEC = 0.25;
+const DROPOUT_GRACE_MS = 220;
 
 export class ChopTracker {
-  private landmarker: HandLandmarker | null = null;
+  private landmarker: PoseLandmarker | null = null;
   private videoEl: HTMLVideoElement | null = null;
   private stream: MediaStream | null = null;
   private initializing = false;
@@ -62,12 +78,13 @@ export class ChopTracker {
     slicesThisFrame: [],
     rawMirroredHands: [],
     error: null,
-    statusText: 'Enable webcam to chop with flat hands — or swipe with mouse!',
+    statusText: 'Enable webcam to chop with both arms & hands — or swipe with mouse!',
   };
 
   private createSlot(handedness: 'Left' | 'Right'): BladeSlot {
     return {
       active: false,
+      lastSeenMs: 0,
       handedness,
       x: 0.5,
       y: 0.5,
@@ -75,7 +92,7 @@ export class ChopTracker {
       prevY: 0.5,
       handAngle: -Math.PI / 2,
       speed: 0,
-      isFlatHand: false,
+      isFlatHand: true,
       trail: [],
     };
   }
@@ -97,7 +114,7 @@ export class ChopTracker {
       this.state.statusText = 'Mouse / Touch Swipe Mode — hold click & slash!';
     } else {
       this.state.statusText = this.state.cameraActive
-        ? 'Chop with flat hands! Both hands tracked.'
+        ? 'Blur-proof dual-arm chop tracking live!'
         : 'Camera off — enable webcam or use Mouse Swipe';
     }
   }
@@ -123,8 +140,8 @@ export class ChopTracker {
     if ((this.landmarker && !forceCpu) || this.initializing) return;
     this.initializing = true;
     this.state.statusText = forceCpu
-      ? 'Switching Hand AI to safe CPU mode...'
-      : 'Loading MediaPipe Hand Chop AI...';
+      ? 'Switching Chop AI to safe CPU mode...'
+      : 'Loading blur-proof Arm & Hand Chop AI...';
 
     try {
       if (this.landmarker) {
@@ -140,16 +157,16 @@ export class ChopTracker {
       const vision = await FilesetResolver.forVisionTasks(`${base}wasm`);
       const build = async (delegate: 'GPU' | 'CPU') => {
         this.activeDelegate = delegate;
-        return HandLandmarker.createFromOptions(vision, {
+        return PoseLandmarker.createFromOptions(vision, {
           baseOptions: {
-            modelAssetPath: `${base}models/hand_landmarker.task`,
+            modelAssetPath: `${base}models/pose_landmarker_lite.task`,
             delegate,
           },
           runningMode: 'VIDEO',
-          numHands: 2,
-          minHandDetectionConfidence: 0.45,
-          minHandPresenceConfidence: 0.45,
-          minTrackingConfidence: 0.45,
+          numPoses: 1,
+          minPoseDetectionConfidence: 0.32,
+          minPosePresenceConfidence: 0.32,
+          minTrackingConfidence: 0.32,
         });
       };
 
@@ -168,7 +185,7 @@ export class ChopTracker {
       this.state.error = null;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.state.error = `Failed to load Hand AI: ${msg}`;
+      this.state.error = `Failed to load Chop AI: ${msg}`;
       this.state.statusText = this.state.error;
       throw err;
     } finally {
@@ -181,7 +198,7 @@ export class ChopTracker {
     this.source = 'webcam';
     this.state.source = 'webcam';
     this.state.error = null;
-    this.state.statusText = 'Requesting camera permission...';
+    this.state.statusText = 'Requesting 720p camera...';
 
     try {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -190,8 +207,8 @@ export class ChopTracker {
 
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
-          width: { ideal: 640 },
-          height: { ideal: 480 },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
           facingMode: 'user',
         },
         audio: false,
@@ -205,7 +222,7 @@ export class ChopTracker {
 
       this.state.cameraActive = true;
       await this.ensureModelLoaded();
-      this.state.statusText = 'Dojo live! Chop with flat hands — both hands ready!';
+      this.state.statusText = 'Dojo live! Chop with both arms — works even from far back!';
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -235,7 +252,7 @@ export class ChopTracker {
     const nowSec = nowMs / 1000;
     const slices: SliceSegment[] = [];
 
-    // Always allow mouse swipe slicing when pointer is held down (even alongside webcam!)
+    // Mouse / Touch swipe slicing always available
     this.pruneTrail(this.mouseTrail, nowSec);
     if (this.mouseDown && this.hasMouseMoved) {
       const dx = this.mousePos.x - this.mousePrev.x;
@@ -255,7 +272,7 @@ export class ChopTracker {
 
         if (this.mouseSpeed > 0.35) {
           slices.push({
-            bladeId: 0,
+            bladeId: 2,
             x1: this.mousePrev.x,
             y1: this.mousePrev.y,
             x2: this.mousePos.x,
@@ -271,7 +288,7 @@ export class ChopTracker {
       this.mouseSpeed = Math.max(0, this.mouseSpeed - dt * 6);
     }
 
-    // Webcam dual-hand karate chop detection
+    // Blur-proof Pose-anchored Dual-Hand Blade Tracking (works at any distance & fast motion!)
     if (
       this.source === 'webcam' &&
       this.landmarker &&
@@ -290,46 +307,75 @@ export class ChopTracker {
         try {
           const res = this.landmarker.detectForVideo(this.videoEl, ts);
           this.consecutiveErrors = 0;
-          const count = Math.min(2, res.landmarks?.length ?? 0);
-          this.state.handsDetected = count;
           this.state.rawMirroredHands = [];
 
-          const seen = new Set<number>();
+          if (res.landmarks && res.landmarks.length > 0) {
+            const lms = res.landmarks[0];
+            let activeCount = 0;
 
-          for (let i = 0; i < count; i++) {
-            const lms = res.landmarks[i];
-            const rawLabel = res.handedness?.[i]?.[0]?.categoryName ?? (i === 0 ? 'Right' : 'Left');
-            const userHand: 'Left' | 'Right' = rawLabel === 'Left' ? 'Right' : 'Left';
-            let slotIdx = userHand === 'Right' ? 0 : 1;
-            if (seen.has(slotIdx)) slotIdx = slotIdx === 0 ? 1 : 0;
-            seen.add(slotIdx);
+            // Right hand blade (slot 0)
+            const rSlice = this.updateArmBlade(
+              this.slots[0],
+              0,
+              lms[LM.RIGHT_SHOULDER],
+              lms[LM.RIGHT_ELBOW],
+              lms[LM.RIGHT_WRIST],
+              lms[LM.RIGHT_INDEX],
+              lms[LM.RIGHT_PINKY],
+              dt,
+              nowMs,
+              nowSec,
+              aspect
+            );
+            if (rSlice) slices.push(rSlice);
+            if (this.slots[0].active) activeCount++;
 
-            const slice = this.updateSlot(this.slots[slotIdx], slotIdx, lms, userHand, dt, nowSec, aspect);
-            if (slice) slices.push(slice);
+            // Left hand blade (slot 1)
+            const lSlice = this.updateArmBlade(
+              this.slots[1],
+              1,
+              lms[LM.LEFT_SHOULDER],
+              lms[LM.LEFT_ELBOW],
+              lms[LM.LEFT_WRIST],
+              lms[LM.LEFT_INDEX],
+              lms[LM.LEFT_PINKY],
+              dt,
+              nowMs,
+              nowSec,
+              aspect
+            );
+            if (lSlice) slices.push(lSlice);
+            if (this.slots[1].active) activeCount++;
 
-            this.state.rawMirroredHands.push({
-              handedness: userHand,
-              isFlat: this.slots[slotIdx].isFlatHand,
-              landmarks: lms.map((p) => ({ x: 1 - p.x, y: p.y })),
-            });
-          }
+            this.state.handsDetected = activeCount;
 
-          for (let s = 0; s < 2; s++) {
-            if (!seen.has(s)) {
-              this.slots[s].active = false;
-              this.slots[s].speed = 0;
+            // Export arm+hand chains for PiP visualization
+            for (const [label, indices, slot] of [
+              ['Right', [LM.RIGHT_SHOULDER, LM.RIGHT_ELBOW, LM.RIGHT_WRIST, LM.RIGHT_INDEX, LM.RIGHT_PINKY], this.slots[0]],
+              ['Left', [LM.LEFT_SHOULDER, LM.LEFT_ELBOW, LM.LEFT_WRIST, LM.LEFT_INDEX, LM.LEFT_PINKY], this.slots[1]],
+            ] as const) {
+              if (slot.active) {
+                this.state.rawMirroredHands.push({
+                  handedness: label,
+                  isFlat: slot.isFlatHand,
+                  landmarks: indices.map((idx) => ({ x: 1 - lms[idx].x, y: lms[idx].y })),
+                });
+              }
             }
-          }
 
-          this.state.statusText =
-            count === 0
-              ? 'Hold up 1 or 2 flat hands and CHOP!'
-              : count === 2
-                ? 'DUAL KARATE CHOP ACTIVE! Slash with both hands!'
-                : 'Flat-hand blade ready — chop across the fruits!';
+            this.state.statusText =
+              activeCount === 2
+                ? 'DUAL BLADE LOCKED! Slash across fruits with both arms!'
+                : activeCount === 1
+                  ? 'Blade locked! Swing your arm to chop!'
+                  : 'Step into camera view and raise your hands!';
+          } else {
+            this.state.handsDetected = 0;
+            this.state.statusText = 'Step into camera view — full-arm chop tracking ready!';
+          }
         } catch (err) {
           this.consecutiveErrors += 1;
-          console.warn('ChopTracker error:', err);
+          console.warn('ChopTracker pose error:', err);
           if (this.consecutiveErrors >= 3 && this.activeDelegate === 'GPU') {
             void this.ensureModelLoaded(true);
           }
@@ -337,11 +383,15 @@ export class ChopTracker {
       }
     }
 
-    // Build active blade descriptors
+    // Expire slots smoothly after dropout grace window
     const blades: ChopBlade[] = [];
     for (let s = 0; s < 2; s++) {
       const slot = this.slots[s];
       this.pruneTrail(slot.trail, nowSec);
+      if (slot.active && nowMs - slot.lastSeenMs > DROPOUT_GRACE_MS) {
+        slot.active = false;
+        slot.speed = 0;
+      }
       if (slot.active || slot.trail.length > 1) {
         blades.push({
           id: s,
@@ -376,46 +426,54 @@ export class ChopTracker {
     return this.state;
   }
 
-  private updateSlot(
+  private updateArmBlade(
     slot: BladeSlot,
     slotId: number,
-    lms: NormalizedLandmark[],
-    handedness: 'Left' | 'Right',
+    shoulder: NormalizedLandmark,
+    elbow: NormalizedLandmark,
+    wrist: NormalizedLandmark,
+    indexFinger: NormalizedLandmark,
+    pinkyFinger: NormalizedLandmark,
     dt: number,
+    nowMs: number,
     nowSec: number,
     aspect: number
   ): SliceSegment | null {
-    const wrist = lms[0];
-    const indexPip = lms[6];
-    const indexTip = lms[8];
-    const middleMcp = lms[9];
-    const middlePip = lms[10];
-    const middleTip = lms[12];
-    const ringPip = lms[14];
-    const ringTip = lms[16];
+    const wristVis = wrist.visibility ?? 0.9;
+    const tipVis = Math.max(indexFinger.visibility ?? 0, pinkyFinger.visibility ?? 0);
+    // Require wrist cleanly visible inside/near camera frame
+    if (wristVis < 0.25 || wrist.x < -0.1 || wrist.x > 1.1 || wrist.y < -0.1 || wrist.y > 1.15) {
+      return null;
+    }
 
-    // Use the karate-chop blade center (midpoint between knuckle & fingertip)
-    const rawMx = 1 - (middleMcp.x * 0.45 + middleTip.x * 0.55);
-    const rawMy = middleMcp.y * 0.45 + middleTip.y * 0.55;
+    // Compute hand blade center (midpoint of wrist & fingertips if visible, else extrapolate along forearm!)
+    let rawMx: number;
+    let rawMy: number;
+    if (tipVis > 0.25) {
+      const tipX = (indexFinger.x + pinkyFinger.x) * 0.5;
+      const tipY = (indexFinger.y + pinkyFinger.y) * 0.5;
+      rawMx = 1 - (wrist.x * 0.35 + tipX * 0.65);
+      rawMy = wrist.y * 0.35 + tipY * 0.65;
+      slot.handAngle = Math.atan2(tipY - wrist.y, ((1 - tipX) - (1 - wrist.x)) * aspect);
+    } else {
+      // Smooth forearm extrapolation when fingers briefly blur mid-chop!
+      const fx = wrist.x + (wrist.x - elbow.x) * 0.28;
+      const fy = wrist.y + (wrist.y - elbow.y) * 0.28;
+      rawMx = 1 - fx;
+      rawMy = fy;
+      slot.handAngle = Math.atan2(wrist.y - elbow.y, ((1 - wrist.x) - (1 - elbow.x)) * aspect);
+    }
 
-    // Expand comfortable webcam active area [0.09..0.91] x [0.09..0.91] -> full screen [0..1]
-    const targetX = clamp((rawMx - 0.09) / 0.82, 0.01, 0.99);
-    const targetY = clamp((rawMy - 0.09) / 0.82, 0.01, 0.99);
+    // Remap comfortable play area [0.12..0.88] x [0.10..0.88] -> full screen [0..1]
+    const targetX = clamp((rawMx - 0.12) / 0.76, 0.01, 0.99);
+    const targetY = clamp((rawMy - 0.10) / 0.78, 0.01, 0.99);
 
     if (!Number.isFinite(targetX) || !Number.isFinite(targetY)) return null;
 
-    // Flat-hand check: fingers extended straight like a karate chop blade
-    const d2 = (a: NormalizedLandmark, b: NormalizedLandmark) => Math.hypot(a.x - b.x, a.y - b.y);
-    const indexOpen = d2(wrist, indexTip) > d2(wrist, indexPip) * 1.1;
-    const middleOpen = d2(wrist, middleTip) > d2(wrist, middlePip) * 1.1;
-    const ringOpen = d2(wrist, ringTip) > d2(wrist, ringPip) * 1.08;
-    slot.isFlatHand = middleOpen && (indexOpen || ringOpen);
-
-    // Physical blade angle from wrist -> middle fingertip
-    const wMx = 1 - wrist.x;
-    const tMx = 1 - middleTip.x;
-    slot.handAngle = Math.atan2(middleTip.y - wrist.y, (tMx - wMx) * aspect);
-    slot.handedness = handedness;
+    // Arm extension check: hand extended away from torso = crisp flat-hand karate chop ready!
+    const reach = Math.hypot(wrist.x - shoulder.x, wrist.y - shoulder.y);
+    slot.isFlatHand = reach > 0.12;
+    slot.lastSeenMs = nowMs;
 
     if (!slot.active) {
       slot.x = targetX;
@@ -431,10 +489,10 @@ export class ChopTracker {
     slot.prevX = slot.x;
     slot.prevY = slot.y;
 
-    // Low-latency velocity-adaptive smoothing so rapid chops stay razor-responsive!
+    // Ultra-snappy adaptive smoothing for fast arm chops!
     const rawDist = Math.hypot((targetX - slot.x) * aspect, targetY - slot.y);
     const rawVel = rawDist / Math.max(dt, 0.008);
-    const cutoff = 12 + Math.min(42, rawVel * 18);
+    const cutoff = 11 + Math.min(44, rawVel * 20);
     const alpha = 1 - Math.exp(-cutoff * Math.max(dt, 0.008));
 
     slot.x += (targetX - slot.x) * alpha;
@@ -454,9 +512,7 @@ export class ChopTracker {
     });
     if (slot.trail.length > 16) slot.trail.shift();
 
-    // Slightly easier chop threshold when holding a flat karate-chop hand!
-    const threshold = slot.isFlatHand ? CHOP_SPEED_MIN * 0.82 : CHOP_SPEED_MIN * 1.15;
-    if (slot.speed >= threshold && stepDist > 0.008) {
+    if (slot.speed >= CHOP_SPEED_MIN && stepDist > 0.008) {
       return {
         bladeId: slotId,
         x1: slot.prevX,

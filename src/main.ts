@@ -13,13 +13,13 @@ type AppPhase = 'menu' | 'playing' | 'gameover';
 
 const BEST_SCORE_KEY = 'chop_fruity_best_v1';
 
-const HAND_EDGES: Array<[number, number]> = [
-  [0, 1], [1, 2], [2, 3], [3, 4],
-  [0, 5], [5, 6], [6, 7], [7, 8],
-  [5, 9], [9, 10], [10, 11], [11, 12],
-  [9, 13], [13, 14], [14, 15], [15, 16],
-  [13, 17], [17, 18], [18, 19], [19, 20],
-  [0, 17],
+// Arm + Hand Blade edges (indices 0=shoulder, 1=elbow, 2=wrist, 3=index, 4=pinky)
+const ARM_BLADE_EDGES: Array<[number, number]> = [
+  [0, 1],
+  [1, 2],
+  [2, 3],
+  [2, 4],
+  [3, 4],
 ];
 
 class ChopFruityApp {
@@ -379,14 +379,24 @@ class ChopFruityApp {
     st.rawMirroredHands.forEach((hand, idx) => {
       const col = idx === 1 ? '#f472b6' : hand.isFlat ? '#38bdf8' : '#facc15';
       this.handCtx.strokeStyle = col;
-      this.handCtx.lineWidth = hand.isFlat ? 3 : 2;
-      for (const [a, b] of HAND_EDGES) {
+      this.handCtx.lineWidth = 3.2;
+      this.handCtx.lineCap = 'round';
+      for (const [a, b] of ARM_BLADE_EDGES) {
         const pa = hand.landmarks[a];
         const pb = hand.landmarks[b];
+        if (!pa || !pb) continue;
         this.handCtx.beginPath();
         this.handCtx.moveTo(pa.x * w, pa.y * h);
         this.handCtx.lineTo(pb.x * w, pb.y * h);
         this.handCtx.stroke();
+      }
+      // Highlight chopping hand blade tip
+      const idxPt = hand.landmarks[3];
+      if (idxPt) {
+        this.handCtx.fillStyle = '#ffffff';
+        this.handCtx.beginPath();
+        this.handCtx.arc(idxPt.x * w, idxPt.y * h, 5, 0, Math.PI * 2);
+        this.handCtx.fill();
       }
     });
   }
