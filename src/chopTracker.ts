@@ -369,16 +369,17 @@ export class ChopTracker {
           const inferMs = performance.now() - t0;
           this.consecutiveErrors = 0;
 
-          // Auto-guard: if GPU delegate stalls (>48ms/frame for 10 frames), hot-swap to WASM SIMD CPU!
+          // Auto-guard: only hot-swap to CPU on severe, sustained GPU stalls (>140ms for 25 straight frames)
           if (this.activeDelegate === 'GPU') {
-            if (inferMs > 48) {
+            if (inferMs > 140) {
               this.slowGpuFrames += 1;
-              if (this.slowGpuFrames >= 10) {
-                console.warn(`GPU inference slow (${inferMs.toFixed(0)}ms); switching to WASM SIMD CPU`);
+              if (this.slowGpuFrames >= 25) {
+                this.slowGpuFrames = 0;
+                console.warn(`GPU inference stalled (${inferMs.toFixed(0)}ms); switching to WASM SIMD CPU`);
                 void this.ensureModelLoaded(true);
               }
             } else {
-              this.slowGpuFrames = Math.max(0, this.slowGpuFrames - 1);
+              this.slowGpuFrames = 0;
             }
           }
 
