@@ -29,6 +29,7 @@ const LM = {
 interface BladeSlot {
   active: boolean;
   lastSeenMs: number;
+  pendingJump: boolean;
   handedness: 'Left' | 'Right';
   x: number;
   y: number;
@@ -40,9 +41,9 @@ interface BladeSlot {
   trail: TrailPoint[];
 }
 
-const CHOP_SPEED_MIN = 0.24; // Responsive threshold so medium & fast chops always register!
+const CHOP_SPEED_MIN = 0.48; // Screen heights per second
 const TRAIL_LIFETIME_SEC = 0.22;
-const DROPOUT_GRACE_MS = 240;
+const DROPOUT_GRACE_MS = 120;
 
 export class ChopTracker {
   private landmarker: PoseLandmarker | null = null;
@@ -90,6 +91,7 @@ export class ChopTracker {
     return {
       active: false,
       lastSeenMs: 0,
+      pendingJump: false,
       handedness,
       x: 0.5,
       y: 0.5,
@@ -397,8 +399,6 @@ export class ChopTracker {
               lms[LM.RIGHT_SHOULDER],
               lms[LM.RIGHT_ELBOW],
               lms[LM.RIGHT_WRIST],
-              lms[LM.RIGHT_INDEX],
-              lms[LM.RIGHT_PINKY],
               nowMs,
               nowSec,
               aspect
@@ -413,8 +413,6 @@ export class ChopTracker {
               lms[LM.LEFT_SHOULDER],
               lms[LM.LEFT_ELBOW],
               lms[LM.LEFT_WRIST],
-              lms[LM.LEFT_INDEX],
-              lms[LM.LEFT_PINKY],
               nowMs,
               nowSec,
               aspect
@@ -511,31 +509,17 @@ export class ChopTracker {
     shoulder: NormalizedLandmark,
     elbow: NormalizedLandmark,
     wrist: NormalizedLandmark,
-    indexFinger: NormalizedLandmark,
-    pinkyFinger: NormalizedLandmark,
     nowMs: number,
     nowSec: number,
     aspect: number
   ): SliceSegment | null {
     if (!visible(wrist)) return null;
 
-    // Never blend a hidden fingertip into a visible hand.
-    const tips = [indexFinger, pinkyFinger].filter(visible);
-    let rawMx: number;
-    let rawMy: number;
-    if (tips.length) {
-      const tipX = tips.reduce((sum, p) => sum + p.x, 0) / tips.length;
-      const tipY = tips.reduce((sum, p) => sum + p.y, 0) / tips.length;
-      rawMx = 1 - (wrist.x * 0.35 + tipX * 0.65);
-      rawMy = wrist.y * 0.35 + tipY * 0.65;
-      slot.handAngle = Math.atan2(tipY - wrist.y, ((1 - tipX) - (1 - wrist.x)) * aspect);
-    } else {
-      if (!visible(elbow)) return null;
-      const fx = wrist.x + (wrist.x - elbow.x) * 0.28;
-      const fy = wrist.y + (wrist.y - elbow.y) * 0.28;
-      rawMx = 1 - fx;
-      rawMy = fy;
-      slot.handAngle = Math.atan2(wrist.y - elbow.y, ((1 - wrist.x) - (1 - elbow.x)) * aspect);
+    // Wrist position stays consistent when motion blur hides the fingertips.
+    const rawMx = 1 - wrist.x;
+    const rawMy = wrist.y;
+    if (visible(elbow)) {
+      slot.handAngle = Math.atan2(wrist.y - elbow.y, (elbow.x - wrist.x) * aspect);
     }
 
     // Remap comfortable play area [0.12..0.88] x [0.10..0.88] -> full screen [0..1]
@@ -549,9 +533,19 @@ export class ChopTracker {
     slot.isFlatHand = reach > 0.12;
     // Do not connect a reacquired hand to its old position with a slash.
     const gapMs = nowMs - slot.lastSeenMs;
+    const dt = Math.max(0.008, gapMs / 1000);
+    const rawDist = Math.hypot((targetX - slot.x) * aspect, targetY - slot.y);
+    // Wait one sample on a large displacement. If it persists, restart the
+    // trail there instead of cutting through everything between two detections.
+    const jump = rawDist > 0.1 + 4.5 * dt;
+    if (slot.active && gapMs <= 120 && jump && !slot.pendingJump) {
+      slot.pendingJump = true;
+      return null;
+    }
+    const discontinuity = slot.pendingJump && rawDist > 0.17;
+    slot.pendingJump = false;
     slot.lastSeenMs = nowMs;
-
-    if (!slot.active || gapMs > 120) {
+    if (!slot.active || gapMs > 120 || discontinuity) {
       slot.x = targetX;
       slot.y = targetY;
       slot.prevX = targetX;
@@ -562,46 +556,37 @@ export class ChopTracker {
       return null;
     }
 
-    const dt = gapMs / 1000;
     slot.prevX = slot.x;
     slot.prevY = slot.y;
-
-    // Zero-lag fast-chop bypass: smooth when resting, almost instant (alpha -> 0.92) during fast chops!
-    const rawDist = Math.hypot((targetX - slot.x) * aspect, targetY - slot.y);
-    const rawVel = rawDist / Math.max(dt, 0.008);
-    const alpha =
-      rawDist > 0.045 || rawVel > 1.1
-        ? 0.92
-        : 1 - Math.exp(-(14 + Math.min(36, rawVel * 22)) * Math.max(dt, 0.008));
-
+    const motion = clamp((rawDist - 0.012) / 0.085, 0, 1);
+    const alpha = 1 - Math.exp(-(12 + motion * 48) * dt);
     slot.x += (targetX - slot.x) * alpha;
     slot.y += (targetY - slot.y) * alpha;
 
-    // Slight forward lead during very fast swings to cancel ~1 frame of webcam pipeline latency!
     const dx = slot.x - slot.prevX;
     const dy = slot.y - slot.prevY;
     const stepDist = Math.hypot(dx * aspect, dy);
     slot.speed = stepDist / Math.max(dt, 0.008);
 
-    const leadX = clamp(slot.x + dx * 0.25, 0.01, 0.99);
-    const leadY = clamp(slot.y + dy * 0.25, 0.01, 0.99);
-
     slot.trail.push({
-      x: leadX,
-      y: leadY,
+      x: slot.x,
+      y: slot.y,
       t: nowSec,
       speed: slot.speed,
       flat: slot.isFlatHand,
     });
     if (slot.trail.length > 14) slot.trail.shift();
 
-    if (slot.speed >= CHOP_SPEED_MIN && stepDist > 0.005) {
+    // Reject jitter and small reversals while preserving the start of a sweep.
+    const start = slot.trail.find((p) => nowSec - p.t <= 0.095) ?? slot.trail[0];
+    const travel = Math.hypot((slot.x - start.x) * aspect, slot.y - start.y);
+    if (slot.speed >= CHOP_SPEED_MIN && Math.max(travel, stepDist) >= 0.034) {
       return {
         bladeId: slotId,
         x1: slot.prevX,
         y1: slot.prevY,
-        x2: leadX,
-        y2: leadY,
+        x2: slot.x,
+        y2: slot.y,
         screenAngle: Math.atan2(dy, dx * aspect),
         speed: slot.speed,
         isFlatHand: slot.isFlatHand,

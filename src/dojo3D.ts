@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { type ChopBlade, type SliceSegment } from './types';
+import { type ChopBlade, type SliceSegment, type GameMode } from './types';
 
 export type FruitKind =
   | 'watermelon'
@@ -129,7 +129,7 @@ export interface FlyingFruit3D {
   rotVel: THREE.Vector3;
   sliced: boolean;
   /** Optional menu chop-to-play metadata */
-  menuAction?: 'classic' | 'zen' | 'rematch' | 'menu';
+  menuAction?: GameMode | 'rematch' | 'menu';
   menuLabel?: string;
   baseY?: number;
 }
@@ -487,6 +487,7 @@ export class Dojo3DStage {
 
     const skinMat = new THREE.MeshStandardMaterial({
       map: this.skinTextures.get(kind) ?? null,
+      emissive: kind === 'bomb' ? 0xff0800 : 0x000000,
       roughness: kind === 'bomb' ? 0.35 : kind === 'apple' ? 0.22 : 0.44,
       metalness: kind === 'bomb' ? 0.72 : 0.06,
     });
@@ -494,6 +495,7 @@ export class Dojo3DStage {
     const body = new THREE.Mesh(this.sphereGeo, skinMat);
     body.scale.set(spec.radius, spec.radius * scaleY, spec.radius);
     body.castShadow = true;
+    if (kind === 'bomb') body.name = 'bomb-shell';
     root.add(body);
 
     // Extra 3D sculptural details!
@@ -583,6 +585,8 @@ export class Dojo3DStage {
     this.drops.length = 0;
     this.flashes.length = 0;
     this.labels.length = 0;
+    this.bombFlash = 0;
+    this.shake = 0;
   }
 
   /**
@@ -607,7 +611,8 @@ export class Dojo3DStage {
     const ex = (pEdge.x * 0.5 + 0.5) * w;
     const radiusPx = Math.max(12, Math.abs(ex - sx));
 
-    return { x: sx, y: sy, radiusPx, visible: true };
+    const visible = sx >= 0 && sx <= w && sy >= 0 && sy <= h;
+    return { x: sx, y: sy, radiusPx, visible };
   }
 
   public testSliceHit(fruit: FlyingFruit3D, seg: SliceSegment): SliceHit3D | null {
@@ -635,7 +640,7 @@ export class Dojo3DStage {
     const py = ay + t * vy;
     const dist = Math.hypot(px - proj.x, py - proj.y);
 
-    if (dist > proj.radiusPx * 1.32) return null;
+    if (dist > proj.radiusPx * (fruit.kind === 'bomb' ? 0.84 : 1.06)) return null;
 
     const len = Math.sqrt(lenSq);
     const ux = vx / len;
@@ -651,7 +656,7 @@ export class Dojo3DStage {
       screenY: py,
       cutAngle2D: Math.atan2(vy, vx),
       signedOffsetNorm: Math.max(-0.66, Math.min(0.66, signedOffsetPx / Math.max(1, proj.radiusPx))),
-      centerDistRatio: Math.min(1, dist / Math.max(1, proj.radiusPx)),
+      centerDistRatio: Math.min(1, Math.abs(signedOffsetPx) / Math.max(1, proj.radiusPx)),
       isFlatHand: seg.isFlatHand,
     };
   }
@@ -685,8 +690,8 @@ export class Dojo3DStage {
     this.scene.remove(f.mesh);
 
     if (f.kind === 'bomb') {
-      this.bombFlash = 0.95;
-      this.shake = 0.45;
+      this.bombFlash = 0.4;
+      this.shake = 0.12;
       this.spawnJuiceBurst3D(f.mesh.position, 'bomb', 28, 5.5);
       return;
     }
@@ -841,9 +846,11 @@ export class Dojo3DStage {
     // Flicker bomb sparks on active 3D bombs
     for (const f of fruits) {
       if (f.kind === 'bomb' && !f.sliced) {
+        const shell = f.mesh.getObjectByName('bomb-shell') as THREE.Mesh<THREE.SphereGeometry, THREE.MeshStandardMaterial>;
+        shell.material.emissiveIntensity = 0.5 + 0.38 * Math.sin(this.time * 10);
         const spark = f.mesh.getObjectByName('bomb-spark');
         if (spark) {
-          spark.scale.setScalar(0.8 + Math.sin(this.time * 35 + f.uid) * 0.35);
+          spark.scale.setScalar(0.8 + Math.sin(this.time * 10) * 0.35);
         }
       }
     }
@@ -903,6 +910,32 @@ export class Dojo3DStage {
     const h = window.innerHeight;
     ctx.clearRect(0, 0, w, h);
 
+    // Screen-facing warning stays legible while the shell spins.
+    for (const f of fruits) {
+      if (f.sliced || f.kind !== 'bomb') continue;
+      const p = this.projectFruit(f);
+      if (!p.visible) continue;
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.strokeStyle = '#ff3428';
+      ctx.shadowColor = '#ff1a00';
+      ctx.shadowBlur = 12;
+      ctx.lineWidth = 3 + Math.sin(this.time * 10);
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radiusPx + 4, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+      ctx.font = `900 ${Math.round(p.radiusPx * 1.5)}px system-ui`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = '#280704';
+      ctx.fillStyle = '#fff';
+      ctx.strokeText('!', 0, 0);
+      ctx.fillText('!', 0, 0);
+      ctx.restore();
+    }
+
     // Menu Chop-To-Play labels & glowing rings under floating 3D menu fruits
     for (const f of fruits) {
       if (f.sliced || !f.menuLabel) continue;
@@ -926,9 +959,9 @@ export class Dojo3DStage {
       ctx.lineWidth = 4;
       ctx.strokeStyle = '#160c07';
       const ly = proj.y + proj.radiusPx + 30;
-      ctx.strokeText(f.menuLabel, proj.x, ly);
+      ctx.strokeText(f.menuLabel, proj.x, ly, w * 0.26);
       ctx.fillStyle = '#fef3c7';
-      ctx.fillText(f.menuLabel, proj.x, ly);
+      ctx.fillText(f.menuLabel, proj.x, ly, w * 0.26);
       ctx.restore();
     }
 

@@ -1,4 +1,4 @@
-export type GameMode = 'classic' | 'zen';
+export type GameMode = 'classic' | 'timed' | 'zen';
 export type InputSource = 'webcam' | 'mouse';
 
 export interface TrailPoint {

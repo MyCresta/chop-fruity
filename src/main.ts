@@ -11,7 +11,11 @@ import { type GameMode } from './types';
 
 type AppPhase = 'menu' | 'playing' | 'gameover';
 
-const BEST_SCORE_KEY = 'chop_fruity_best_v1';
+const MODES = { classic: 'Classic', timed: 'Timed', zen: 'Zen' } as const;
+
+function bestKey(mode: GameMode): string {
+  return `chop_fruity_best_${mode}_v2`;
+}
 
 // Arm + Hand Blade edges (indices 0=shoulder, 1=elbow, 2=wrist, 3=index, 4=pinky)
 const ARM_BLADE_EDGES: Array<[number, number]> = [
@@ -66,7 +70,9 @@ class ChopFruityApp {
   private slicedCount = 0;
   private maxCombo = 0;
   private lives = 3;
-  private zenTimeLeft = 60;
+  private timeLeft = 60;
+  private protectedUntil = 0;
+  private menuUnlockMs = 0;
   private waveTimer = 0.7;
   private elapsedPlay = 0;
   private nextUid = 1;
@@ -82,13 +88,21 @@ class ChopFruityApp {
 
   constructor() {
     this.stage = new Dojo3DStage(this.stageContainer, this.fxCanvas);
-    this.bestScore = Number(localStorage.getItem(BEST_SCORE_KEY) || '0') || 0;
-    this.hudBest.textContent = String(this.bestScore);
+    this.refreshRecords();
 
     this.bindUI();
     this.spawnMenuFruits();
 
     requestAnimationFrame(this.loop);
+  }
+
+  private refreshRecords(): void {
+    for (const mode of Object.keys(MODES) as GameMode[]) {
+      const best = Number(localStorage.getItem(bestKey(mode)) || 0);
+      document.getElementById(`best-${mode}`)!.textContent = String(best);
+      if (mode === this.mode) this.bestScore = best;
+    }
+    this.hudBest.textContent = String(this.bestScore);
   }
 
   private bindUI(): void {
@@ -105,12 +119,9 @@ class ChopFruityApp {
       this.enterMenu();
     });
 
-    document.getElementById('btn-start-classic')!.addEventListener('click', () => {
-      this.startMatch('classic');
-    });
-    document.getElementById('btn-start-zen')!.addEventListener('click', () => {
-      this.startMatch('zen');
-    });
+    for (const mode of Object.keys(MODES) as GameMode[]) {
+      document.getElementById(`btn-start-${mode}`)!.addEventListener('click', () => this.startMatch(mode));
+    }
 
     // Mouse / Touch swiping directly on 3D stage
     const toNorm = (e: PointerEvent) => ({
@@ -170,7 +181,7 @@ class ChopFruityApp {
       kind: 'watermelon' | 'pineapple' | 'orange',
       x: number,
       y: number,
-      action: 'classic' | 'zen' | 'rematch' | 'menu',
+      action: GameMode,
       label: string
     ): FlyingFruit3D => {
       const mesh = this.stage.createFruitMesh(kind);
@@ -180,7 +191,7 @@ class ChopFruityApp {
         kind,
         mesh,
         vel: new THREE.Vector3(),
-        rotVel: new THREE.Vector3(0.4, action === 'zen' || action === 'menu' ? -1.1 : 1.1, 0.25),
+        rotVel: new THREE.Vector3(0.4, action === 'zen' ? -1.1 : 1.1, 0.25),
         sliced: false,
         menuAction: action,
         menuLabel: label,
@@ -191,8 +202,9 @@ class ChopFruityApp {
     };
 
     this.fruits = [
-      makeMenuFruit('watermelon', -1.25, 0.55, 'classic', 'CHOP FOR CLASSIC 🍉'),
-      makeMenuFruit('pineapple', 1.25, 0.55, 'zen', 'CHOP FOR ZEN 60s 🍍'),
+      makeMenuFruit('watermelon', -1.65, 0.42, 'classic', 'CLASSIC'),
+      makeMenuFruit('orange', 0, 0.42, 'timed', 'TIMED'),
+      makeMenuFruit('pineapple', 1.65, 0.42, 'zen', 'ZEN'),
     ];
   }
 
@@ -230,6 +242,9 @@ class ChopFruityApp {
 
   private enterMenu(): void {
     this.phase = 'menu';
+    this.breakCombo();
+    this.stage.clearEffects();
+    this.refreshRecords();
     this.titleBanner.classList.remove('hidden');
     this.gameoverBanner.classList.add('hidden');
     this.hudModeBadge.classList.add('hidden');
@@ -242,12 +257,17 @@ class ChopFruityApp {
 
   private startMatch(mode: GameMode): void {
     this.mode = mode;
+    this.refreshRecords();
+    this.protectedUntil = 0;
+    this.hudLives.classList.remove('protected');
+    this.stage.clearEffects();
+    this.hudComboPill.classList.add('hidden');
     this.phase = 'playing';
     this.score = 0;
     this.slicedCount = 0;
     this.maxCombo = 0;
     this.lives = 3;
-    this.zenTimeLeft = 60;
+    this.timeLeft = 60;
     this.elapsedPlay = 0;
     this.waveTimer = 0.55;
     this.comboCount = 0;
@@ -257,8 +277,8 @@ class ChopFruityApp {
     this.titleBanner.classList.add('hidden');
     this.gameoverBanner.classList.add('hidden');
     this.hudModeBadge.classList.remove('hidden');
-    this.hudModeBadge.textContent = mode === 'classic' ? '⚔️ CLASSIC DOJO' : '🧘 ZEN FRENZY';
-    this.hudTimer.classList.toggle('hidden', mode !== 'zen');
+    this.hudModeBadge.textContent = MODES[mode].toUpperCase();
+    this.hudTimer.classList.toggle('hidden', mode === 'classic');
     this.hudLives.classList.toggle('hidden', mode !== 'classic');
     this.btnMenu.classList.remove('hidden');
 
@@ -266,17 +286,38 @@ class ChopFruityApp {
     this.updateHud();
   }
 
-  private triggerGameOver(reason: 'bomb' | 'lives' | 'time'): void {
+  private breakCombo(): void {
+    this.comboCount = 0;
+    this.comboWindow = 0;
+    this.hudComboPill.classList.add('hidden');
+  }
+
+  private loseLife(reason: 'BOMB' | 'MISS', x: number, y: number): void {
+    if (this.elapsedPlay < this.protectedUntil) return;
+    this.protectedUntil = this.elapsedPlay + 1.2;
+    this.lives--;
+    this.breakCombo();
+    this.stage.spawnLabel(x, y, `${reason}  −1 LIFE`, '#ff665b', 1.1);
+    this.updateHud();
+    if (this.lives === 0) this.triggerGameOver('lives');
+  }
+
+  private triggerGameOver(reason: 'lives' | 'time'): void {
     this.phase = 'gameover';
+    this.menuUnlockMs = performance.now() + 900;
+    this.breakCombo();
     this.hudModeBadge.classList.add('hidden');
     this.hudTimer.classList.add('hidden');
     this.hudLives.classList.add('hidden');
-    this.hudComboPill.classList.add('hidden');
-
-    this.goRibbon.textContent =
-      reason === 'bomb' ? '💣 KABOOM! SLICED A BOMB!' : reason === 'time' ? '⏱️ TIME UP!' : '🍉 3 FRUITS MISSED!';
+    // Timed scores can go down. Only completed rounds count as records.
+    if (this.score > this.bestScore) {
+      this.bestScore = this.score;
+      localStorage.setItem(bestKey(this.mode), String(this.score));
+    }
+    this.refreshRecords();
+    this.goRibbon.textContent = MODES[this.mode].toUpperCase();
     this.goRibbon.classList.toggle('danger', reason !== 'time');
-    this.goTitle.textContent = reason === 'bomb' ? 'WATCH THE BOMBS!' : 'FRUIT SALAD MASTER!';
+    this.goTitle.textContent = reason === 'time' ? 'TIME UP!' : 'OUT OF LIVES';
     this.goScore.textContent = String(this.score);
     this.goSliced.textContent = String(this.slicedCount);
     this.goCombo.textContent = `x${this.maxCombo}`;
@@ -291,17 +332,17 @@ class ChopFruityApp {
    */
   private spawnFruitWave(): void {
     const diff = Math.min(1, this.elapsedPlay / 55);
-    const count =
-      this.mode === 'zen'
-        ? 2 + Math.floor(Math.random() * 2)
-        : 1 + Math.floor(Math.random() * (2 + diff * 2.1));
+    // Use separate flight paths and space out bomb waves.
+    const lanes = [-2.25, -0.75, 0.75, 2.25];
+    const count = this.mode === 'zen' ? 2 + Math.floor(Math.random() * 2)
+      : 2 + Math.floor(Math.random() * (1 + diff * 1.99));
+    const withBomb = this.mode !== 'zen' && this.elapsedPlay > 4.5 &&
+      !this.fruits.some((f) => f.kind === 'bomb' && !f.sliced && f.mesh.position.z < -2) &&
+      Math.random() < 0.42 + diff * 0.35;
+    const flightSec = 3.25 - diff * 0.55 + Math.random() * 0.2;
 
     for (let i = 0; i < count; i++) {
-      const isBomb =
-        this.mode === 'classic' &&
-        this.elapsedPlay > 4.5 &&
-        Math.random() < 0.14 + diff * 0.1;
-
+      const isBomb = withBomb && i === 0;
       const kind = isBomb
         ? 'bomb'
         : PLAYABLE_FRUITS[Math.floor(Math.random() * PLAYABLE_FRUITS.length)];
@@ -309,18 +350,14 @@ class ChopFruityApp {
       const mesh = this.stage.createFruitMesh(kind);
 
       // Start deep down the 3D dojo hall and glide slowly toward the camera!
-      const startZ = -13.5 - i * 1.4 - Math.random() * 1.5;
-      const startX = (Math.random() - 0.5) * 6.4;
-      const startY = -0.3 + Math.random() * 0.7;
-
-      // Target sweet-spot right in front of the player at z = +0.5!
+      const lane = lanes.splice(Math.floor(Math.random() * lanes.length), 1)[0];
+      const targetX = lane * Math.min(1, window.innerWidth / window.innerHeight * 0.8);
+      const targetY = 0.95 + Math.random() * 1.3;
       const targetZ = 0.5;
-      const targetX = (Math.random() - 0.5) * 3.8;
-      const targetY = 0.8 + Math.random() * 1.65;
-
-      // Slow, dramatic 3D flight time (3.0s to 3.7s to fly from back of dojo to you!)
-      const flightSec = Math.max(2.35, 3.35 - diff * 0.65) + Math.random() * 0.45;
-      const gravity = 2.05; // Gentle low-gravity floaty arc so fruits hover nicely as they near you!
+      const startZ = -13.5;
+      const startX = targetX * 2.65;
+      const startY = -0.3 + Math.random() * 0.7;
+      const gravity = 2.05;
 
       const vz = (targetZ - startZ) / flightSec;
       const vx = (targetX - startX) / flightSec;
@@ -351,8 +388,8 @@ class ChopFruityApp {
   private updateHud(): void {
     this.hudScore.textContent = String(this.score);
     this.hudBest.textContent = String(this.bestScore);
-    this.hudLives.textContent = '🍉'.repeat(Math.max(0, this.lives)) + '✖️'.repeat(Math.max(0, 3 - this.lives));
-    this.hudTimer.textContent = `${Math.ceil(this.zenTimeLeft)}s`;
+    this.hudLives.textContent = `LIVES ${this.lives} / 3`;
+    this.hudTimer.textContent = `${Math.ceil(this.timeLeft)}s`;
   }
 
   private drawHandPiP(): void {
@@ -420,12 +457,16 @@ class ChopFruityApp {
         if (maxSpd > 0.95) this.sfx.playWhoosh(maxSpd);
       }
 
-      // Check 3D chop collisions against all approaching fruits (and 3D chop-to-play menu fruits!)
-      for (const seg of tState.slicesThisFrame) {
-        for (const f of this.fruits) {
-          if (f.sliced) continue;
-          const hit = this.stage.testSliceHit(f, seg);
-          if (!hit) continue;
+      // Resolve contacts in stroke order so the result does not depend on spawn order.
+      segments: for (const seg of tState.slicesThisFrame) {
+        if (this.phase !== 'playing' && nowMs < this.menuUnlockMs) break;
+        const hits = this.fruits
+          .map((fruit) => this.stage.testSliceHit(fruit, seg))
+          .filter((hit) => hit !== null);
+        const along = (hit: typeof hits[number]) =>
+          hit.screenX * (seg.x2 - seg.x1) * w + hit.screenY * (seg.y2 - seg.y1) * h;
+        for (const hit of hits.sort((a, b) => along(a) - along(b))) {
+          const f = hit.fruit;
 
           f.sliced = true;
           this.stage.sliceFruit3D(hit, seg);
@@ -433,19 +474,28 @@ class ChopFruityApp {
           if (f.menuAction) {
             this.sfx.playSlice(true);
             const action = f.menuAction;
+            this.menuUnlockMs = nowMs + 380;
             window.setTimeout(() => {
-              if (action === 'classic') this.startMatch('classic');
-              else if (action === 'zen') this.startMatch('zen');
-              else if (action === 'rematch') this.startMatch(this.mode);
-              else this.enterMenu();
+              if (this.phase === 'playing') return;
+              if (action === 'rematch') this.startMatch(this.mode);
+              else if (action === 'menu') this.enterMenu();
+              else this.startMatch(action);
             }, 380);
-            continue;
+            break segments;
           }
 
           if (f.kind === 'bomb') {
             this.sfx.playBombBoom();
-            this.stage.spawnLabel(hit.screenX, hit.screenY, 'BOOM!! 💣', '#ff3b30', 1.5);
-            this.triggerGameOver('bomb');
+            this.breakCombo();
+            if (this.mode === 'classic') {
+              this.loseLife('BOMB', hit.screenX, hit.screenY);
+              if (this.phase === 'gameover') break segments;
+            } else {
+              this.score = Math.max(0, this.score - 50);
+              this.stage.spawnLabel(hit.screenX, hit.screenY, 'BOMB  −50', '#ff665b', 1.1);
+              this.updateHud();
+            }
+            // The bomb stops this stroke before it can earn another combo.
             break;
           }
 
@@ -468,10 +518,6 @@ class ChopFruityApp {
             isPerfectSplit ? 1.12 : 0.92
           );
 
-          if (this.score > this.bestScore) {
-            this.bestScore = this.score;
-            localStorage.setItem(BEST_SCORE_KEY, String(this.bestScore));
-          }
           this.updateHud();
         }
       }
@@ -479,15 +525,12 @@ class ChopFruityApp {
       // Multi-fruit chop combos
       if (this.comboWindow > 0) {
         this.comboWindow -= dt;
+        if (this.mode !== 'classic' && this.timeLeft <= dt) this.comboWindow = 0;
         if (this.comboWindow <= 0) {
-          if (this.comboCount >= 3) {
-            const bonus = this.comboCount * 20;
+          if (this.comboCount >= 2) {
+            const bonus = (this.comboCount - 1) * 15;
             this.score += bonus;
             this.maxCombo = Math.max(this.maxCombo, this.comboCount);
-            if (this.score > this.bestScore) {
-              this.bestScore = this.score;
-              localStorage.setItem(BEST_SCORE_KEY, String(this.bestScore));
-            }
             this.sfx.playCombo(this.comboCount);
             this.stage.spawnLabel(
               this.comboAnchor.x,
@@ -527,11 +570,12 @@ class ChopFruityApp {
     }
 
     this.elapsedPlay += dt;
+    this.hudLives.classList.toggle('protected', this.elapsedPlay < this.protectedUntil);
 
-    if (this.mode === 'zen') {
-      this.zenTimeLeft = Math.max(0, this.zenTimeLeft - dt);
-      this.hudTimer.textContent = `${Math.ceil(this.zenTimeLeft)}s`;
-      if (this.zenTimeLeft <= 0) {
+    if (this.mode !== 'classic') {
+      this.timeLeft = Math.max(0, this.timeLeft - dt);
+      this.hudTimer.textContent = `${Math.ceil(this.timeLeft)}s`;
+      if (this.timeLeft <= 0) {
         this.sfx.playGong();
         this.triggerGameOver('time');
         return;
@@ -566,16 +610,11 @@ class ChopFruityApp {
         this.fruits.splice(i, 1);
 
         if (this.mode === 'classic' && f.kind !== 'bomb') {
-          this.lives -= 1;
-          this.sfx.playMiss();
-          const lx = proj.visible
-            ? Math.max(90, Math.min(window.innerWidth - 90, proj.x))
-            : window.innerWidth * 0.5;
-          this.stage.spawnLabel(lx, window.innerHeight - 85, 'MISSED! ✖️', '#ef4444', 1.0);
-          this.updateHud();
-          if (this.lives <= 0) {
-            this.triggerGameOver('lives');
-            return;
+          if (this.elapsedPlay >= this.protectedUntil) {
+            this.sfx.playMiss();
+            const x = proj.visible ? proj.x : window.innerWidth * 0.5;
+            this.loseLife('MISS', x, window.innerHeight - 85);
+            if (this.lives === 0) return;
           }
         }
       }

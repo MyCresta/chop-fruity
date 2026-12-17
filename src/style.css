@@ -237,7 +237,8 @@ body,
 }
 
 .quick-btn {
-  padding: 9px 18px;
+  padding: 9px 6px;
+  flex: 1;
   border-radius: 10px;
   border: none;
   font-size: 13.5px;
@@ -246,6 +247,9 @@ body,
   color: #1c0e06;
 }
 
+.quick-btn small { display: block; margin-top: 3px; }
+.quick-btn.orange { background: linear-gradient(135deg, #ffbd71, #ff7b32); }
+.lives-pill.protected { border-color: #8ceeff; color: #8ceeff; }
 .quick-btn.green {
   background: linear-gradient(135deg, #4ade80, #22c55e);
 }

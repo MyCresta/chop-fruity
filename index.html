@@ -34,7 +34,7 @@
         </div>
 
         <div class="hud-right">
-          <div id="hud-lives" class="lives-pill hidden" title="Remaining Fruits">🍉🍉🍉</div>
+          <div id="hud-lives" class="lives-pill hidden" title="Remaining lives">🍉🍉🍉</div>
           <button id="btn-cam-toggle" class="pill-btn primary" title="Toggle Webcam Flat-Hand Tracking On/Off">
             📷 Camera: Off
           </button>
@@ -48,13 +48,14 @@
         <div class="dojo-ribbon">🍉 KARATE CHOP FRUIT DOJO ⚔️</div>
         <h1 class="game-title">CHOP FRUITY!</h1>
         <p class="game-sub">
-          Enable webcam and use <strong>flat-hand karate chops</strong> (1 or 2 hands!) — or swipe with mouse — to slice flying fruits at your exact chop angle!
+          Swipe with your wrist or mouse. <strong>Classic</strong> costs a life per bomb or miss, with brief protection. <strong>Timed</strong> bombs cost 50 points and break combos. <strong>Zen</strong> has no bombs.
         </p>
         <div class="banner-actions">
-          <button id="btn-start-classic" class="quick-btn green">🍉 Play Classic</button>
-          <button id="btn-start-zen" class="quick-btn gold">🍍 Play Zen (60s)</button>
+          <button id="btn-start-classic" class="quick-btn green">🍉 Classic · 3 lives<small>Best <span id="best-classic">0</span></small></button>
+          <button id="btn-start-timed" class="quick-btn orange">🍊 Timed · 60s<small>Best <span id="best-timed">0</span></small></button>
+          <button id="btn-start-zen" class="quick-btn gold">🍍 Zen · 60s<small>Best <span id="best-zen">0</span></small></button>
         </div>
-        <div class="chop-hint">👇 Or simply <strong>CHOP</strong> either spinning fruit below to start hands-free!</div>
+        <div class="chop-hint">👇 Or simply <strong>CHOP</strong> a spinning fruit below to start hands-free!</div>
       </section>
 
       <!-- Non-Blocking Game Over Banner (leaves space below for Chop-To-Rematch fruits!) -->
