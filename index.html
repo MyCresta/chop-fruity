@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CHOP FRUITY! — Webcam Karate-Chop Fruit Slicer</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <!-- Fullscreen Wooden Dojo & Fruit Slicing Canvas -->
+      <canvas id="dojo-canvas"></canvas>
+
+      <!-- Top Dojo HUD -->
+      <header id="hud-top">
+        <div class="hud-left">
+          <div class="stat-pill score-pill">
+            <span class="label">SCORE</span>
+            <span id="hud-score" class="value">0</span>
+          </div>
+          <div class="stat-pill">
+            <span class="label">BEST</span>
+            <span id="hud-best" class="value">0</span>
+          </div>
+          <div id="hud-combo-pill" class="stat-pill combo-pill hidden">
+            <span class="value">3x CHOP!</span>
+          </div>
+        </div>
+
+        <div class="hud-center">
+          <div id="hud-mode-badge" class="mode-badge hidden">CLASSIC DOJO</div>
+          <div id="hud-timer" class="timer-pill hidden">60s</div>
+        </div>
+
+        <div class="hud-right">
+          <div id="hud-lives" class="lives-pill hidden" title="Remaining Fruits">🍉🍉🍉</div>
+          <button id="btn-cam-toggle" class="pill-btn primary" title="Toggle Webcam Flat-Hand Tracking On/Off">
+            📷 Camera: Off
+          </button>
+          <button id="btn-mute" class="icon-btn" title="Toggle Sound">🔊</button>
+          <button id="btn-menu" class="icon-btn hidden" title="Return to Dojo Menu">⚙️</button>
+        </div>
+      </header>
+
+      <!-- Non-Blocking Top Dojo Title Plaque (leaves middle open for Chop-To-Play fruits!) -->
+      <section id="title-banner" class="banner-card">
+        <div class="dojo-ribbon">🍉 KARATE CHOP FRUIT DOJO ⚔️</div>
+        <h1 class="game-title">CHOP FRUITY!</h1>
+        <p class="game-sub">
+          Enable webcam and use <strong>flat-hand karate chops</strong> (1 or 2 hands!) — or swipe with mouse — to slice flying fruits at your exact chop angle!
+        </p>
+        <div class="banner-actions">
+          <button id="btn-start-classic" class="quick-btn green">🍉 Play Classic</button>
+          <button id="btn-start-zen" class="quick-btn gold">🍍 Play Zen (60s)</button>
+        </div>
+        <div class="chop-hint">👇 Or simply <strong>CHOP</strong> either spinning fruit below to start hands-free!</div>
+      </section>
+
+      <!-- Non-Blocking Game Over Banner (leaves space below for Chop-To-Rematch fruits!) -->
+      <section id="gameover-banner" class="banner-card gameover-card hidden">
+        <div id="go-ribbon" class="dojo-ribbon danger">DOJO FINISHED!</div>
+        <h2 id="go-title" class="go-title">FRUIT SALAD COMPLETE!</h2>
+        <div class="go-stats">
+          <div class="go-stat">
+            <span>SCORE</span>
+            <strong id="go-score">0</strong>
+          </div>
+          <div class="go-stat">
+            <span>SLICED</span>
+            <strong id="go-sliced">0</strong>
+          </div>
+          <div class="go-stat">
+            <span>MAX COMBO</span>
+            <strong id="go-combo">x0</strong>
+          </div>
+          <div class="go-stat">
+            <span>HIGH SCORE</span>
+            <strong id="go-best" class="gold">0</strong>
+          </div>
+        </div>
+        <div class="chop-hint">👇 <strong>CHOP</strong> the Watermelon for instant Rematch, or the Orange for Menu!</div>
+      </section>
+
+      <!-- Bottom-Right Dual-Hand Skeleton PiP -->
+      <div id="pip-panel" class="pip-panel">
+        <div class="pip-header">
+          <span id="pip-dot" class="status-dot"></span>
+          <span>CHOP TRACKER</span>
+          <span id="blade-badge" class="blade-badge">MOUSE SWIPE</span>
+        </div>
+        <div class="pip-video-wrap">
+          <video id="webcam-video" autoplay playsinline muted></video>
+          <canvas id="hand-canvas" width="280" height="210"></canvas>
+          <div id="pip-placeholder" class="pip-placeholder">
+            <span>Hold click &amp; swipe to slice<br />or turn Camera ON above</span>
+          </div>
+        </div>
+        <div id="pip-status" class="pip-status">Ready — turn on Camera or swipe with mouse</div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
