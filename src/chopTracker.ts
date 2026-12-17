@@ -10,6 +10,7 @@ import {
   type SliceSegment,
   type TrailPoint,
 } from './types';
+import { PlayerLock, visible } from './playerLock';
 
 // MediaPipe Pose landmark indices for ultra-reliable blur-proof dual-arm/hand blade tracking
 const LM = {
@@ -45,12 +46,12 @@ const DROPOUT_GRACE_MS = 240;
 
 export class ChopTracker {
   private landmarker: PoseLandmarker | null = null;
+  private readonly player = new PlayerLock();
   private videoEl: HTMLVideoElement | null = null;
   private stream: MediaStream | null = null;
   private initializing = false;
   private activeDelegate: 'GPU' | 'CPU' = 'GPU';
   private lastVideoTime = -1;
-  private lastInferMs = 0;
   private hasNewVideoFrame = false;
   private vfcHandle: number | null = null;
   private slowGpuFrames = 0;
@@ -167,10 +168,10 @@ export class ChopTracker {
             delegate,
           },
           runningMode: 'VIDEO',
-          numPoses: 1,
+          numPoses: 2,
           minPoseDetectionConfidence: 0.32,
-          minPosePresenceConfidence: 0.32,
-          minTrackingConfidence: 0.32,
+          minPosePresenceConfidence: 0.45,
+          minTrackingConfidence: 0.45,
         });
       };
 
@@ -206,20 +207,18 @@ export class ChopTracker {
     this.source = 'webcam';
     this.state.source = 'webcam';
     this.state.error = null;
-    this.state.statusText = 'Requesting 720p camera...';
+    this.state.statusText = 'Requesting camera...';
 
     try {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         throw new Error('Webcam API unavailable in this browser.');
       }
 
-      // PoseLandmarker internally downscales to 256x256 — requesting 640x360 @ 60fps
-      // maximizes camera FPS, slashes motion blur, and makes MediaPipe inference 2.5x faster!
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
           width: { ideal: 640 },
           height: { ideal: 360 },
-          frameRate: { ideal: 60 },
+          frameRate: { ideal: 30 },
           facingMode: 'user',
         },
         audio: false,
@@ -231,6 +230,9 @@ export class ChopTracker {
       videoEl.muted = true;
       await videoEl.play();
 
+      // Keep the preview and normalized overlay in the same camera coordinates.
+      videoEl.parentElement!.style.aspectRatio = `${videoEl.videoWidth} / ${videoEl.videoHeight}`;
+
       this.startVideoFramePump(videoEl);
       this.state.cameraActive = true;
       await this.ensureModelLoaded();
@@ -240,8 +242,8 @@ export class ChopTracker {
           : 'Dojo live! Chop with both arms — works even from far back!';
       return true;
     } catch (err) {
+      this.stopWebcam();
       const msg = err instanceof Error ? err.message : String(err);
-      this.state.cameraActive = false;
       this.state.error = msg;
       this.state.statusText = `Camera unavailable: ${msg}`;
       return false;
@@ -250,7 +252,9 @@ export class ChopTracker {
 
   private startVideoFramePump(videoEl: HTMLVideoElement): void {
     this.stopVideoFramePump();
-    this.hasNewVideoFrame = true;
+    this.player.reset();
+    this.lastVideoTime = -1;
+    this.hasNewVideoFrame = false;
     const vAny = videoEl as HTMLVideoElement & {
       requestVideoFrameCallback?: (cb: () => void) => number;
     };
@@ -350,16 +354,13 @@ export class ChopTracker {
     ) {
       const vTime = this.videoEl.currentTime;
       const usesVfc = this.vfcHandle !== null;
-      // On Firefox, videoEl.currentTime can occasionally stall on live MediaStreams.
-      // Prefer requestVideoFrameCallback when available, with a 33ms fallback guard!
       const shouldInfer = usesVfc
-        ? this.hasNewVideoFrame || nowMs - this.lastInferMs >= 45
-        : vTime !== this.lastVideoTime || nowMs - this.lastInferMs >= 33;
+        ? this.hasNewVideoFrame
+        : vTime !== this.lastVideoTime;
 
       if (shouldInfer) {
         this.hasNewVideoFrame = false;
         this.lastVideoTime = vTime;
-        this.lastInferMs = nowMs;
         const ts = Math.max(this.lastTs + 1, Math.floor(nowMs));
         this.lastTs = ts;
 
@@ -385,8 +386,8 @@ export class ChopTracker {
 
           this.state.rawMirroredHands = [];
 
-          if (res.landmarks && res.landmarks.length > 0) {
-            const lms = res.landmarks[0];
+          const lms = this.player.select(res.landmarks, nowMs);
+          if (lms) {
             let activeCount = 0;
 
             // Right hand blade (slot 0)
@@ -398,13 +399,12 @@ export class ChopTracker {
               lms[LM.RIGHT_WRIST],
               lms[LM.RIGHT_INDEX],
               lms[LM.RIGHT_PINKY],
-              dt,
               nowMs,
               nowSec,
               aspect
             );
             if (rSlice) slices.push(rSlice);
-            if (this.slots[0].active) activeCount++;
+            if (this.slots[0].lastSeenMs === nowMs) activeCount++;
 
             // Left hand blade (slot 1)
             const lSlice = this.updateArmBlade(
@@ -415,13 +415,12 @@ export class ChopTracker {
               lms[LM.LEFT_WRIST],
               lms[LM.LEFT_INDEX],
               lms[LM.LEFT_PINKY],
-              dt,
               nowMs,
               nowSec,
               aspect
             );
             if (lSlice) slices.push(lSlice);
-            if (this.slots[1].active) activeCount++;
+            if (this.slots[1].lastSeenMs === nowMs) activeCount++;
 
             this.state.handsDetected = activeCount;
 
@@ -430,7 +429,7 @@ export class ChopTracker {
               ['Right', [LM.RIGHT_SHOULDER, LM.RIGHT_ELBOW, LM.RIGHT_WRIST, LM.RIGHT_INDEX, LM.RIGHT_PINKY], this.slots[0]],
               ['Left', [LM.LEFT_SHOULDER, LM.LEFT_ELBOW, LM.LEFT_WRIST, LM.LEFT_INDEX, LM.LEFT_PINKY], this.slots[1]],
             ] as const) {
-              if (slot.active) {
+              if (slot.lastSeenMs === nowMs) {
                 this.state.rawMirroredHands.push({
                   handedness: label,
                   isFlat: slot.isFlatHand,
@@ -497,6 +496,10 @@ export class ChopTracker {
       });
     }
 
+    if (!this.slots.some((slot) => slot.active)) {
+      this.state.handsDetected = 0;
+      this.state.rawMirroredHands = [];
+    }
     this.state.blades = blades;
     this.state.slicesThisFrame = slices;
     return this.state;
@@ -510,29 +513,24 @@ export class ChopTracker {
     wrist: NormalizedLandmark,
     indexFinger: NormalizedLandmark,
     pinkyFinger: NormalizedLandmark,
-    dt: number,
     nowMs: number,
     nowSec: number,
     aspect: number
   ): SliceSegment | null {
-    const wristVis = wrist.visibility ?? 0.9;
-    const tipVis = Math.max(indexFinger.visibility ?? 0, pinkyFinger.visibility ?? 0);
-    // Require wrist cleanly visible inside/near camera frame
-    if (wristVis < 0.25 || wrist.x < -0.1 || wrist.x > 1.1 || wrist.y < -0.1 || wrist.y > 1.15) {
-      return null;
-    }
+    if (!visible(wrist)) return null;
 
-    // Compute hand blade center (midpoint of wrist & fingertips if visible, else extrapolate along forearm!)
+    // Never blend a hidden fingertip into a visible hand.
+    const tips = [indexFinger, pinkyFinger].filter(visible);
     let rawMx: number;
     let rawMy: number;
-    if (tipVis > 0.25) {
-      const tipX = (indexFinger.x + pinkyFinger.x) * 0.5;
-      const tipY = (indexFinger.y + pinkyFinger.y) * 0.5;
+    if (tips.length) {
+      const tipX = tips.reduce((sum, p) => sum + p.x, 0) / tips.length;
+      const tipY = tips.reduce((sum, p) => sum + p.y, 0) / tips.length;
       rawMx = 1 - (wrist.x * 0.35 + tipX * 0.65);
       rawMy = wrist.y * 0.35 + tipY * 0.65;
       slot.handAngle = Math.atan2(tipY - wrist.y, ((1 - tipX) - (1 - wrist.x)) * aspect);
     } else {
-      // Smooth forearm extrapolation when fingers briefly blur mid-chop!
+      if (!visible(elbow)) return null;
       const fx = wrist.x + (wrist.x - elbow.x) * 0.28;
       const fy = wrist.y + (wrist.y - elbow.y) * 0.28;
       rawMx = 1 - fx;
@@ -549,9 +547,11 @@ export class ChopTracker {
     // Arm extension check: hand extended away from torso = crisp flat-hand karate chop ready!
     const reach = Math.hypot(wrist.x - shoulder.x, wrist.y - shoulder.y);
     slot.isFlatHand = reach > 0.12;
+    // Do not connect a reacquired hand to its old position with a slash.
+    const gapMs = nowMs - slot.lastSeenMs;
     slot.lastSeenMs = nowMs;
 
-    if (!slot.active) {
+    if (!slot.active || gapMs > 120) {
       slot.x = targetX;
       slot.y = targetY;
       slot.prevX = targetX;
@@ -562,6 +562,7 @@ export class ChopTracker {
       return null;
     }
 
+    const dt = gapMs / 1000;
     slot.prevX = slot.x;
     slot.prevY = slot.y;
 
