@@ -212,8 +212,8 @@ export class Dojo3DStage {
     this.fxCtx = fxCanvas.getContext('2d')!;
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    // Cap pixel ratio at 1.5 & skip expensive shadow map passes so laptop iGPUs hold locked 60fps alongside MediaPipe!
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    // Cap internal backbuffer to ~1080p & skip expensive shadow map passes so laptop iGPUs hold 60fps even on 4K TVs!
+    this.renderer.setPixelRatio(this.getCappedPixelRatio(window.innerWidth, window.innerHeight));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = false;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -262,14 +262,22 @@ export class Dojo3DStage {
     mat.dispose();
   }
 
+  private getCappedPixelRatio(w: number, h: number): number {
+    const maxPixels = 1920 * 1080;
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const pixels = Math.max(1, w * h * dpr * dpr);
+    return pixels <= maxPixels ? dpr : Math.max(0.5, dpr * Math.sqrt(maxPixels / pixels));
+  }
+
   public resize = (): void => {
-    const w = window.innerWidth;
+    const w = Math.max(1, window.innerWidth);
     const h = Math.max(1, window.innerHeight);
+    const dpr = this.getCappedPixelRatio(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h);
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.fxCanvas.width = Math.floor(w * dpr);
     this.fxCanvas.height = Math.floor(h * dpr);
     this.fxCanvas.style.width = `${w}px`;
